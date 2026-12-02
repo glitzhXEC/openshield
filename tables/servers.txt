@@ -370,3 +370,61 @@ dead_message RMS Test Server was closed on 2022.
 [International - iRO: Poring]
 dead 1
 dead_message iRO Transcendence was closed on 31 of March, 2022. Visit official website for more details.
+
+#####################
+# Shield-enabled servers (core Network::Shield module)
+#
+# Providers live in src/Network/Shield/<Name>.pm. No plugin is required.
+# Profiles under profiles/ select these blocks at start.exe time.
+
+[RoRe : Rewrite The Story]
+ip 35.186.213.204
+port 22093
+private 1
+master_version 1
+version 55
+serverType kRO_RagexeRE_2021_11_03
+serverEncoding Thai
+addTableFolders kRO
+recvpackets recvpackets_rore.txt
+charBlockSize 175
+secureLogin 0
+gameGuard 0
+pinCode 0
+shield rore
+shield_liveproof 1
+
+[Rune Classic - Rune RO (Thailand)]
+ip 168.222.20.31
+port 25601
+private 1
+master_version 0
+version 55
+serverType kRO_RuneRO
+serverEncoding Thai
+addTableFolders kRO
+recvpackets recvpackets_rune.txt
+charBlockSize 175
+secureLogin 0
+secureLogin_type 0
+secureLogin_requestCode
+secureLogin_account 0
+gameGuard 0
+pinCode 1
+shield gepard_roplay
+
+[Eternal Origin (20250716)]
+ip 168.222.60.40
+port 6900
+master_version 7
+version 2147483651
+serverType kRO_RagexeRE_2021_11_03
+addTableFolders kRO
+recvpackets recvpackets_eo.txt
+serverEncoding Thai
+charBlockSize 175
+shield playguard
+shield_grf_a 3a3135c1d5989f10685357d7422f515e6fbeda33cdc7d84c01eafc58319b9548
+shield_identity x85OQnUg2MCaykZNUxbhkVtZWx3ClhQ3zhA6nO8Rmj1pAFDdAAKcmrn2qZS5PDR6
+shield_block1 DFC32490261F2864E8D6FABA4FDDE08C7D56D8211C85E10B6E6FA51E3A734638
+shield_oob_enabled 0

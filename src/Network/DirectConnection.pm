@@ -137,6 +137,12 @@ sub serverConnect {
 	my $port = shift;
 	my $return = 0;
 
+	if ($self->{shield}) {
+		$self->{shield}->disconnect;
+		eval { require Network::Shield; Network::Shield->unregister($self->{shield}); 1 };
+		undef $self->{shield};
+	}
+
 	Plugins::callHook('Network::connectTo', {
 		socket => \$self->{remote_socket},
 		return => \$return,
@@ -155,6 +161,33 @@ sub serverConnect {
 	($self->{remote_socket} && inet_aton($self->{remote_socket}->peerhost()) eq inet_aton($host)) ?
 		message T("connected\n"), "connection" :
 		error(TF("couldn't connect: %s (error code %d)\n", "$!", int($!)), "connection");
+
+	# Core shield provider selection. No `shield` key = stock OpenKore.
+	if ($self->{remote_socket} && ref($masterServer) eq 'HASH') {
+		my $shield_name = $masterServer->{shield};
+		if (defined($shield_name) && length($shield_name) && lc($shield_name) ne 'none') {
+			require Network::Shield;
+			$self->{shield} = Network::Shield->create($masterServer, $self);
+			if (!$self->{shield}) {
+				error TF("Unknown shield provider '%s'\n", $shield_name), "connection";
+				close($self->{remote_socket});
+				$self->{remote_socket} = undef;
+				return;
+			}
+			if (!$self->{shield}->connect($host, $port)) {
+				error T("Shield connection failed\n"), "connection";
+				eval { $self->{shield}->disconnect; Network::Shield->unregister($self->{shield}); 1 };
+				undef $self->{shield};
+				close($self->{remote_socket});
+				$self->{remote_socket} = undef;
+				return;
+			}
+			Network::Shield->register($self->{shield});
+		} else {
+			$self->{shield} = undef;
+		}
+	}
+
 	if ($self->getState() != Network::NOT_CONNECTED) {
 		$incomingMessages->nextMessageMightBeAccountID();
 	}
@@ -171,6 +204,10 @@ sub serverSend {
 	if ($self->serverAlive && defined $self->serverPeerHost, $self->serverPeerPort) {
 		if (Plugins::hasHook('Network::serverSend/pre')) {
 			Plugins::callHook('Network::serverSend/pre', {msg => \$msg});
+		}
+		if ($self->{shield}) {
+			return unless $self->{shield}->on_send(\$msg);
+			$msg = $self->{shield}->encode($msg);
 		}
 		if (defined $msg) {
 			$self->{remote_socket}->send($msg);
@@ -192,6 +229,12 @@ sub serverRecv {
 	return undef unless (dataWaiting(\$self->{remote_socket}));
 
 	$self->{remote_socket}->recv($msg, 1024 * 32);
+	if ($self->{shield}) {
+		$msg = $self->{shield}->decode($msg);
+	}
+	if ($self->{shield}) {
+		$self->{shield}->on_recv(\$msg);
+	}
 	if (!defined($msg) || length($msg) == 0) {
 		# Connection from server closed.
 		close($self->{remote_socket});
@@ -220,6 +263,12 @@ sub serverAddress {
 # This function is used internally by $net->checkConnection() and should not be used directly.
 sub serverDisconnect {
 	my $self = shift;
+
+	if ($self->{shield}) {
+		$self->{shield}->disconnect;
+		eval { require Network::Shield; Network::Shield->unregister($self->{shield}); 1 };
+		undef $self->{shield};
+	}
 
 	if ($self->serverAlive) {
 		if ($incomingMessages && length(my $incoming = $incomingMessages->getBuffer)) {
@@ -572,8 +621,12 @@ sub checkConnection {
 				Plugins::callHook('Network::serverConnect/charselect');
 				return if ($conState == 1.5);
 			}
-			$messageSender->sendCharLogin($config{'char'});
-			$timeout{'charlogin'}{'time'} = time;
+			my $send_char_login = 1;
+			$send_char_login = $self->{shield}->on_char_select() if $self->{shield};
+			if ($send_char_login) {
+				$messageSender->sendCharLogin($config{'char'});
+				$timeout{'charlogin'}{'time'} = time;
+			}
 
 		} elsif (timeOut($timeout{'charlogin'}) && $config{'char'} ne "") {
 			Plugins::callHook('timeout_characterselectserver');
