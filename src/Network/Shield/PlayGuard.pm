@@ -12,14 +12,17 @@ package Network::Shield::PlayGuard;
 #   shield_block1       SHA256(PlayGuard.dll).upper() (64 hex)
 #   shield_hwid         optional 64 uppercase hex; generated if omitted
 #   shield_session_id_source random|account|char|0x...
-#   shield_oob_enabled  0|1 (OOB helper is not implemented here yet)
+#   shield_oob_enabled  0|1 (in-process assist HTTP + monitor WebSocket)
 
 use strict;
 use base qw(Network::Shield::Provider);
 use FindBin;
+use File::Spec;
+use File::Path qw(mkpath);
 use lib "$FindBin::RealBin/PlayGuard/lib";
 use Digest::SHA qw(sha256_hex hmac_sha256_hex);
 use Time::HiRes qw(time);
+use Network::Shield::PlayGuard::OOB;
 
 sub _u32_id {
     my $v = shift;
@@ -29,7 +32,13 @@ sub _u32_id {
 }
 
 sub _tick {
-    return int(time() * 1000) & 0xFFFFFFFF;
+    my $tick;
+    if (defined &Utils::getTickCount) {
+        $tick = Utils::getTickCount();
+    } else {
+        $tick = int(time() * 1000);
+    }
+    return $tick & 0xFFFFFFFF;
 }
 
 sub new {
@@ -55,7 +64,17 @@ sub new {
     $self->{profile_cpu} = $master->{shield_profile_cpu} || 'AMD Ryzen 5 5600X';
     $self->{profile_disk} = $master->{shield_profile_disk} || 'SATA';
     $self->{profile_drive} = $master->{shield_profile_drive} || 'C';
-    $self->{oob_enabled} = $master->{shield_oob_enabled} || 0;
+    $self->{oob_enabled} = defined($master->{shield_oob_enabled})
+        ? $master->{shield_oob_enabled} : 1;
+    $self->{oob_log} = $master->{shield_oob_log} || 'logs/eo-oob.log';
+    $self->{oob_world} = $master->{shield_world} || 'Eternal Origin Era';
+    $self->{monitor_host} = $master->{shield_monitor_host} || '168.222.60.37';
+    $self->{monitor_port} = $master->{shield_monitor_port} || 8080;
+    $self->{assist_host} = $master->{shield_assist_host} || '168.222.60.40';
+    $self->{assist_port} = $master->{shield_assist_port} || 3000;
+    $self->{oob_assist_started} = 0;
+    $self->{oob_monitor_started} = 0;
+    $self->{oob} = undef;
 
     $self->{map_login_sent} = 0;
     $self->{sent_5561} = 0;
@@ -87,6 +106,16 @@ sub connect {
 
     $self->{map_login_sent} = 0;
     $self->{sent_5561} = 0;
+    $self->{map_session} = 0;
+    $self->{next_5561} = undef;
+    $self->{sid} = undef;
+    $self->{session_key} = undef;
+    $self->{oob_assist_started} = 0;
+    $self->{oob_monitor_started} = 0;
+    if ($self->{oob}) {
+        eval { $self->{oob}->stop() };
+        $self->{oob} = undef;
+    }
 
     my $id_ok = length($self->{identity}) == 64;
     my $grf_ok = $self->{grf_a} =~ /^[0-9a-f]{64}$/;
@@ -98,6 +127,7 @@ sub connect {
         warn "Network::Shield::PlayGuard: $msg\n";
         return 0;
     }
+    $self->start_oob('assist') if $role eq 'char';
     return 1;
 }
 
@@ -105,7 +135,8 @@ sub on_send {
     my ($self, $msg_ref) = @_;
     my $msg = $$msg_ref;
     return 1 unless defined($msg) && length($msg) >= 2;
-    if (unpack('v', substr($msg, 0, 2)) == 0x0436) {
+    my $op = unpack('v', substr($msg, 0, 2));
+    if ($op == 0x0436) {
         $self->{map_login_sent} = 1;
         $self->{sent_5561} = 0;
         # If the map key arrived before 0x0436, answer it now.
@@ -140,6 +171,9 @@ sub on_recv {
             $self->handle_0283($pkt);
         } elsif ($op == 0x5562 && $self->{role} eq 'map') {
             $self->handle_5562($pkt);
+        } elsif ($op == 0x02EB && $self->{role} eq 'map') {
+            # Map accept: the official client opens the monitor WebSocket now.
+            $self->start_oob('monitor');
         }
         $off += $len;
     }
@@ -244,6 +278,28 @@ sub _fake_5568_mid {
         . ("\0" x 3);
 }
 
+sub _sync_proof {
+    my ($self, $tick) = @_;
+    return uc(sha256_hex(
+        $self->{session_key} . sprintf('%08X', $tick) . 'SYNC'));
+}
+
+sub send_5561 {
+    my ($self) = @_;
+    return 0 unless defined($self->{a2})
+        && defined($self->{sid})
+        && defined($self->{session_key});
+    my $tick = _tick();
+    my $p61 = pack('v v', 0x5561, 0x90)
+        . pack('V', $self->{a2})
+        . pack('V', $self->{sid})
+        . $self->{hwid}
+        . pack('V', $tick)
+        . $self->_sync_proof($tick);
+    $self->send_packet($p61);
+    return 1;
+}
+
 sub send_map_frames {
     my ($self) = @_;
     return unless defined($self->{a2});
@@ -259,26 +315,27 @@ sub send_map_frames {
         $sid = int(rand(0xFFFFFFFF));
     }
 
-    my $key = uc(sha256_hex(
+    $self->{sid} = $sid;
+    $self->{session_key} = uc(sha256_hex(
         $self->{hwid}
         . sprintf('%08X', $self->{a2})
         . sprintf('%08X', $self->{b2})
         . 'PLAYSYNC'
         . $self->{identity}
     ));
-    my $tick = _tick();
-    my $proof = uc(sha256_hex($key . sprintf('%08X', $tick) . 'SYNC'));
 
+    my $tick = _tick();
     my $p61 = pack('v v', 0x5561, 0x90)
         . pack('V', $self->{a2})
         . pack('V', $sid)
         . $self->{hwid}
         . pack('V', $tick)
-        . $proof;
+        . $self->_sync_proof($tick);
     $self->send_packet($p61);
 
     my $mid = $self->_fake_5568_mid();
-    my $b2 = uc(sha256_hex($key . sprintf('%08X', $tick) . 'SPEC'));
+    my $b2 = uc(sha256_hex(
+        $self->{session_key} . sprintf('%08X', $tick) . 'SPEC'));
     my $p68 = pack('v v', 0x5568, 0xC4)
         . pack('V', $self->{a2})
         . pack('V', $sid)
@@ -287,9 +344,72 @@ sub send_map_frames {
         . $mid
         . $b2;
     $self->send_packet($p68);
+
+    # PlayGuard's watchdog re-sends 0x5561 every 12-18 s for as long as the
+    # map session is open. The 0x5568 report is sent only once.
+    $self->{map_session} = 1;
+    $self->{next_5561} = time() + 15;
+}
+
+# Open the out-of-band channels in-process (no external Python helper). The
+# assist request runs once at char select; the monitor WebSocket is opened on
+# map accept and pumped from tick(), where it also answers GM "screencap".
+sub _oob {
+    my ($self) = @_;
+    return $self->{oob} if $self->{oob};
+    my $log = $self->{oob_log} || 'logs/eo-oob.log';
+    my ($vol, $dir) = File::Spec->splitpath($log);
+    my $parent = File::Spec->catpath($vol, $dir, '');
+    eval { mkpath($parent) if length($parent) && !-d $parent; 1 };
+    $self->{oob} = Network::Shield::PlayGuard::OOB->new(
+        user         => $main::config{username} || '',
+        aid          => _u32_id($main::accountID),
+        world        => ($self->{oob_world} || 'Eternal Origin Era'),
+        monitor_host => ($self->{monitor_host} || '168.222.60.37'),
+        monitor_port => ($self->{monitor_port} || 8080),
+        assist_host  => ($self->{assist_host} || '168.222.60.40'),
+        assist_port  => ($self->{assist_port} || 3000),
+        log          => $log,
+        quiet        => 1,
+    );
+    return $self->{oob};
+}
+
+sub start_oob {
+    my ($self, $mode) = @_;
+    $mode = 'assist' unless defined($mode) && $mode eq 'monitor';
+    return 1 unless $self->{oob_enabled};
+    return 1 unless $main::config{username};
+    my $flag = $mode eq 'assist' ? 'oob_assist_started' : 'oob_monitor_started';
+    return 1 if $self->{$flag};
+    my $oob = eval { $self->_oob() };
+    if (!$oob) {
+        warn "Network::Shield::PlayGuard: OOB $mode init failed: $@\n";
+        return 0;
+    }
+    my $ok = eval {
+        $mode eq 'assist' ? $oob->start_assist() : $oob->start_monitor();
+    };
+    if ($@) {
+        warn "Network::Shield::PlayGuard: OOB $mode failed: $@\n";
+        return 0;
+    }
+    $self->{$flag} = 1;
+    return $ok;
 }
 
 sub tick {
+    my ($self) = @_;
+    if ($self->{map_session} && defined($self->{next_5561})) {
+        my $now = time();
+        if ($now >= $self->{next_5561}) {
+            $self->send_5561();
+            $self->{next_5561} = $now + 15;
+        }
+    }
+    if ($self->{oob}) {
+        eval { $self->{oob}->tick() };
+    }
     return 1;
 }
 
@@ -297,6 +417,16 @@ sub disconnect {
     my ($self) = @_;
     $self->{map_login_sent} = 0;
     $self->{sent_5561} = 0;
+    $self->{map_session} = 0;
+    $self->{next_5561} = undef;
+    $self->{sid} = undef;
+    $self->{session_key} = undef;
+    if ($self->{oob}) {
+        eval { $self->{oob}->stop() };
+        $self->{oob} = undef;
+    }
+    $self->{oob_assist_started} = 0;
+    $self->{oob_monitor_started} = 0;
     return 1;
 }
 

@@ -1,12 +1,29 @@
-# Debug logs
+# Debug logs / local runtime output
 config.log
 errors.txt
 benchmark-results.txt
-logs
+logs/
+*.log
 DUMP.txt
+*.pcap
+*.pcapng
+*.etl
+*.dmp
+*.hdmp
+*.mdmp
 
-# Plugin files
-/profiles
+# Local profiles and credentials (never commit/push)
+profiles/
+hwid.txt
+hwid_real.txt
+spoof_hwid.txt
+block1.txt
+playguard_assist.dat
+*.enc
+.env
+.env.*
+credentials*
+secrets*
 
 # Your own field files, looked up before the bundled ones
 /fields/custom/
