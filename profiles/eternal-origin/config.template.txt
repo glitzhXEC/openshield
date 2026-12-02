@@ -1,0 +1,11 @@
+# Eternal Origin (20250716) default profile.
+#
+# The username/password are prompted at startup. They are not stored here;
+# OpenKore writes the generated profiles/eternal-origin/config.txt at runtime,
+# which is local-only and ignored by git.
+master Eternal Origin (20250716)
+server 0
+char 0
+XKore 0
+portalCompile 1
+debugPacket_exclude 0BF6

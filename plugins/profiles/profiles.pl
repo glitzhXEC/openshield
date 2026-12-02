@@ -14,6 +14,7 @@ package profiles;
 
 use strict;
 use File::Spec;
+use File::Copy qw(copy);
 use Plugins;
 use Globals qw($interface $quit);
 use Log qw(debug message warning error);
@@ -59,7 +60,28 @@ sub onParseCommandLine {
 	GetOptions( 'profile=s' => \$profile );
 }
 
+# Default profiles ship only config.template.txt so credentials/settings never
+# live in git. Create the runtime config.txt on first use, then let OpenKore
+# write to that untracked file normally.
+sub ensure_profile_configs {
+   opendir my $d, $profile_folder or return;
+   my @dirs = readdir($d);
+   closedir $d;
+   foreach my $name (@dirs) {
+      next if $name =~ /^\./;
+      my $dir = File::Spec->catdir($profile_folder, $name);
+      next unless -d $dir;
+      my $config = File::Spec->catfile($dir, 'config.txt');
+      my $template = File::Spec->catfile($dir, 'config.template.txt');
+      next if -e $config || !-f $template;
+      if (!copy($template, $config)) {
+         warning "[profiles] Cannot create $config from template: $!\n";
+      }
+   }
+}
+
 sub onStart {
+   ensure_profile_configs();
    opendir my $d, $profile_folder;
    my @conlist = readdir($d);
    closedir $d;
