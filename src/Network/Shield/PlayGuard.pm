@@ -16,10 +16,13 @@ package Network::Shield::PlayGuard;
 
 use strict;
 use base qw(Network::Shield::Provider);
-use FindBin;
 use File::Spec;
 use File::Path qw(mkpath);
-use lib "$FindBin::RealBin/PlayGuard/lib";
+BEGIN {
+    my $lib = __FILE__;
+    $lib =~ s{[\\/][^\\/]+$}{};
+    unshift @INC, "$lib/PlayGuard/lib";
+}
 use Digest::SHA qw(sha256_hex hmac_sha256_hex);
 use Time::HiRes qw(time);
 use Network::Shield::PlayGuard::OOB;

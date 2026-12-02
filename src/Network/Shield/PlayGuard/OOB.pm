@@ -17,17 +17,46 @@ package Network::Shield::PlayGuard::OOB;
 use strict;
 use warnings;
 use IO::Socket::INET;
-use IO::Select;
 use Time::HiRes qw(time);
-use MIME::Base64 qw(encode_base64);
 use Digest::SHA qw(sha256);
-use Errno qw(EAGAIN EWOULDBLOCK);
-use File::Spec;
-use File::Basename qw(dirname);
-use Cwd qw(getcwd abs_path);
+use FindBin qw($RealBin);
 require Network::Shield::PlayGuard::AESGCM;
 
-my $MODULE_DIR = abs_path(dirname(__FILE__)) || dirname(__FILE__);
+# Avoid non-bundled helper modules in the compiled start.exe: use the
+# built-in select() and a tiny base64 encoder instead of IO::Select /
+# MIME::Base64, and treat undef reads as "try again next tick" instead of
+# importing Errno constants.
+sub _can_read {
+    my ($sock, $timeout) = @_;
+    my $rin = '';
+    vec($rin, fileno($sock), 1) = 1;
+    my $rout = $rin;
+    return select($rout, undef, undef, $timeout) > 0;
+}
+
+sub _b64 {
+    my $data = shift;
+    my $chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    my $out = '';
+    while (length($data) >= 3) {
+        my ($a, $b, $c) = unpack('C3', substr($data, 0, 3, ''));
+        $out .= substr($chars, $a >> 2, 1)
+            . substr($chars, (($a & 3) << 4) | ($b >> 4), 1)
+            . substr($chars, (($b & 15) << 2) | ($c >> 6), 1)
+            . substr($chars, $c & 63, 1);
+    }
+    if (length($data) == 1) {
+        my $a = ord($data);
+        $out .= substr($chars, $a >> 2, 1)
+            . substr($chars, ($a & 3) << 4, 1) . '==';
+    } elsif (length($data) == 2) {
+        my ($a, $b) = unpack('C2', $data);
+        $out .= substr($chars, $a >> 2, 1)
+            . substr($chars, (($a & 3) << 4) | ($b >> 4), 1)
+            . substr($chars, ($b & 15) << 2, 1) . '=';
+    }
+    return $out;
+}
 
 my $MONITOR_KEY = pack('H*',
     '2def63a892f3e85eb670fbc3c0c024ac2f0bb79ea74e8cdba09a2a52f8db62bf');
@@ -63,9 +92,12 @@ sub new {
 
 sub _load_png {
     my @candidates = (
-        File::Spec->catfile($MODULE_DIR, 'black720p.png'),
-        File::Spec->catfile(getcwd(), 'src', 'Network', 'Shield', 'PlayGuard',
-            'black720p.png'),
+        "$RealBin/src/Network/Shield/PlayGuard/black720p.png",
+        "$RealBin/Network/Shield/PlayGuard/black720p.png",
+        "$RealBin/PlayGuard/black720p.png",
+        "$RealBin/black720p.png",
+        'src/Network/Shield/PlayGuard/black720p.png',
+        'Network/Shield/PlayGuard/black720p.png',
     );
     for my $path (@candidates) {
         next unless -f $path;
@@ -99,13 +131,11 @@ sub _nonce {
 # --------------------------------------------------------------- HTTP client
 sub _read_response {
     my ($sock, $timeout, $limit) = @_;
-    my $sel = IO::Select->new($sock);
     my $deadline = time() + ($timeout || 2);
     my $resp = '';
     $limit ||= 4096;
     while (time() < $deadline && length($resp) < $limit) {
-        my @ready = $sel->can_read(0.2);
-        last unless @ready;
+        last unless _can_read($sock, 0.2);
         my $n = sysread($sock, my $tmp, 4096);
         last unless defined($n) && $n > 0;
         $resp .= $tmp;
@@ -222,7 +252,7 @@ sub start_monitor {
         return 0;
     }
 
-    my $key = encode_base64(substr(sha256(_nonce() . $$ . time()), 0, 16), '');
+    my $key = _b64(substr(sha256(_nonce() . $$ . time()), 0, 16));
     my $path = '/ws?user=' . _urlencode($self->{user});
     my $req = "GET $path HTTP/1.1\r\n"
         . "Host: $host:$port\r\n"
@@ -239,12 +269,10 @@ sub start_monitor {
         return 0;
     }
 
-    my $sel = IO::Select->new($sock);
     my $deadline = time() + 5;
     my $buf = '';
     while (time() < $deadline && index($buf, "\r\n\r\n") < 0) {
-        my @ready = $sel->can_read(0.2);
-        last unless @ready;
+        last unless _can_read($sock, 0.2);
         my $n = sysread($sock, my $tmp, 4096);
         last unless defined($n) && $n > 0;
         $buf .= $tmp;
@@ -371,7 +399,6 @@ sub _pump_monitor {
     my ($self) = @_;
     return unless $self->{monitor_sock};
 
-    my $sel = IO::Select->new($self->{monitor_sock});
     my $now = time();
     if ($now - $self->{last_ping} >= 30) {
         _send_all($self->{monitor_sock}, _ws_frame(0x9, 'eo'));
@@ -379,14 +406,9 @@ sub _pump_monitor {
     }
 
     while (1) {
-        my @ready = $sel->can_read(0);
-        last unless @ready;
+        last unless _can_read($self->{monitor_sock}, 0);
         my $n = sysread($self->{monitor_sock}, my $tmp, 65536);
-        if (!defined($n)) {
-            last if $! == EAGAIN || $! == EWOULDBLOCK;
-            $self->_close_monitor('read error');
-            return;
-        }
+        last unless defined($n);
         if ($n == 0) {
             $self->_close_monitor('closed by server');
             return;

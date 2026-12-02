@@ -14,7 +14,6 @@ package profiles;
 
 use strict;
 use File::Spec;
-use File::Copy qw(copy);
 use Plugins;
 use Globals qw($interface $quit);
 use Log qw(debug message warning error);
@@ -63,6 +62,18 @@ sub onParseCommandLine {
 # Default profiles ship only config.template.txt so credentials/settings never
 # live in git. Create the runtime config.txt on first use, then let OpenKore
 # write to that untracked file normally.
+sub copy_file {
+   my ($src, $dst) = @_;
+   open my $in, '<:raw', $src or return 0;
+   open my $out, '>:raw', $dst or do { close $in; return 0; };
+   local $/;
+   my $data = <$in>;
+   close $in;
+   my $ok = print $out $data;
+   close $out;
+   return $ok;
+}
+
 sub ensure_profile_configs {
    opendir my $d, $profile_folder or return;
    my @dirs = readdir($d);
@@ -74,7 +85,7 @@ sub ensure_profile_configs {
       my $config = File::Spec->catfile($dir, 'config.txt');
       my $template = File::Spec->catfile($dir, 'config.template.txt');
       next if -e $config || !-f $template;
-      if (!copy($template, $config)) {
+      if (!copy_file($template, $config)) {
          warning "[profiles] Cannot create $config from template: $!\n";
       }
    }
