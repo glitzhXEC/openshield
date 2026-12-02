@@ -124,7 +124,7 @@ sub serverPeerPort {
 }
 
 ##
-# $net->serverConnect(String host, int port)
+# $net->serverConnect(String host, int port, String role)
 # host: the host name/IP of the RO server to connect to.
 # port: the port number of the RO server to connect to.
 #
@@ -135,6 +135,7 @@ sub serverConnect {
 	my $self = shift;
 	my $host = shift;
 	my $port = shift;
+	my $role = shift || '';
 	my $return = 0;
 
 	if ($self->{shield}) {
@@ -174,7 +175,7 @@ sub serverConnect {
 				$self->{remote_socket} = undef;
 				return;
 			}
-			if (!$self->{shield}->connect($host, $port)) {
+			if (!$self->{shield}->connect($host, $port, $role)) {
 				error T("Shield connection failed\n"), "connection";
 				eval { $self->{shield}->disconnect; Network::Shield->unregister($self->{shield}); 1 };
 				undef $self->{shield};
@@ -402,9 +403,9 @@ sub checkConnection {
 		}
 		$reconnectCount++;
 		if (defined $master->{OTP_ip} && defined $master->{OTP_port}) {
-			$self->serverConnect($master->{OTP_ip}, $master->{OTP_port});
+			$self->serverConnect($master->{OTP_ip}, $master->{OTP_port}, 'login');
 		} else {
-			$self->serverConnect($master->{ip}, $master->{port});
+			$self->serverConnect($master->{ip}, $master->{port}, 'login');
 		}
 		# call plugin's hook to determine if we can continue the work
 		if ($self->serverAlive) {
@@ -555,10 +556,10 @@ sub checkConnection {
 			$captcha_state = 0;
 
 			if ($master->{charServer_ip}) {
-				$self->serverConnect($master->{charServer_ip}, $master->{charServer_port});
+				$self->serverConnect($master->{charServer_ip}, $master->{charServer_port}, 'char');
 			} elsif ($servers[$config{'server'}]) {
 				message TF("Selected server: %s\n", $servers[$config{server}]->{name}), 'connection';
-				$self->serverConnect($servers[$config{'server'}]{'ip'}, $servers[$config{'server'}]{'port'});
+				$self->serverConnect($servers[$config{'server'}]{'ip'}, $servers[$config{'server'}]{'port'}, 'char');
 			} else {
 				error TF("Invalid server specified, server %s does not exist...\n", $config{server}), "connection";
 
@@ -614,7 +615,7 @@ sub checkConnection {
 		if(!$self->serverAlive() && $config{'char'} ne "" && !$conState_tries) {
 			message T("Connecting to Character Select Server...\n"), "connection";
 			$conState_tries++;
-			$self->serverConnect($servers[$config{'server'}]{'ip'}, $servers[$config{'server'}]{'port'});
+			$self->serverConnect($servers[$config{'server'}]{'ip'}, $servers[$config{'server'}]{'port'}, 'char');
 
 			# call plugin's hook to determine if we can continue the connection
 			if ($self->serverAlive) {
@@ -656,7 +657,7 @@ sub checkConnection {
 				$ip = $master->{mapServer_ip} || $config{forceMapIP} || $map_ip;
 				$port = $master->{mapServer_port} || $map_port;
 			}
-			$self->serverConnect($ip, $port);
+			$self->serverConnect($ip, $port, 'map');
 
 			# call plugin's hook to determine if we can continue the connection
 			if ($self->serverAlive) {

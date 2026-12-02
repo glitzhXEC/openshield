@@ -73,10 +73,16 @@ sub connect {
     $main::rpackets{'5561'} = { length => 144 };
     $main::rpackets{'5568'} = { length => 196 };
     $main::rpackets{'5562'} = { length => 12 };
+    # Rune/EO map gate ack (12 B, u16 length at +2).
+    $main::rpackets{'5395'} = { length => 12 };
     $main::rpackets{'0BF6'} ||= { length => -1 };
 
-    # 0x0283 is 6 B on login/char and 34 B on the map server.
-    $main::rpackets{'0283'} = { length => ($role eq 'map' ? 34 : 6) };
+    # Live EO map servers send 0x0283 as 6 B (account id) and the map key as
+    # a standalone 0x5562. A few builds wrap the key in a 34 B 0x0283; allow
+    # that with shield_0283_len 34 without changing the default.
+    my $len0283 = ($role eq 'map')
+        ? $self->config('shield_0283_len', 6) : 6;
+    $main::rpackets{'0283'} = { length => $len0283 };
 
     $self->{map_login_sent} = 0;
     $self->{sent_5561} = 0;
@@ -86,8 +92,9 @@ sub connect {
     my $hwid_ok = $self->{hwid} =~ /^[0-9A-F]{64}$/;
     my $b1_ok = $self->{block1} =~ /^[0-9A-F]{64}$/;
     if (!$id_ok || !$grf_ok || !$hwid_ok || !$b1_ok) {
-        warn "Network::Shield::PlayGuard: incomplete config "
-            . "(identity=$id_ok grf_a=$grf_ok hwid=$hwid_ok block1=$b1_ok)\n";
+        my $msg = "incomplete config (identity=$id_ok grf_a=$grf_ok "
+            . "hwid=$hwid_ok block1=$b1_ok)";
+        warn "Network::Shield::PlayGuard: $msg\n";
         return 0;
     }
     return 1;
@@ -100,6 +107,11 @@ sub on_send {
     if (unpack('v', substr($msg, 0, 2)) == 0x0436) {
         $self->{map_login_sent} = 1;
         $self->{sent_5561} = 0;
+        # If the map key arrived before 0x0436, answer it now.
+        if (defined($self->{a2}) && !$self->{sent_5561}) {
+            $self->send_map_frames();
+            $self->{sent_5561} = 1;
+        }
     }
     return 1;
 }
@@ -125,6 +137,8 @@ sub on_recv {
             $self->handle_5564($pkt);
         } elsif ($op == 0x0283 && $self->{role} eq 'map') {
             $self->handle_0283($pkt);
+        } elsif ($op == 0x5562 && $self->{role} eq 'map') {
+            $self->handle_5562($pkt);
         }
         $off += $len;
     }
@@ -174,20 +188,34 @@ sub send_5560 {
     $self->send_packet($pkt);
 }
 
+sub _map_key {
+    my ($self, $a2, $b2) = @_;
+    $self->{a2} = $a2;
+    $self->{b2} = $b2;
+    if ($self->{map_login_sent} && !$self->{sent_5561}) {
+        $self->send_map_frames();
+        $self->{sent_5561} = 1;
+    }
+}
+
 sub handle_0283 {
     my ($self, $msg) = @_;
     return unless length($msg) >= 34;
 
     # Embedded 0x5562 at frame +0x12: op(2) len(2) A(4) B(4).
-    my $a2 = unpack('V', substr($msg, 0x16, 4));
-    my $b2 = unpack('V', substr($msg, 0x1A, 4));
-    $self->{a2} = $a2;
-    $self->{b2} = $b2;
+    $self->_map_key(
+        unpack('V', substr($msg, 0x16, 4)),
+        unpack('V', substr($msg, 0x1A, 4)));
+}
 
-    if ($self->{map_login_sent} && !$self->{sent_5561}) {
-        $self->send_map_frames();
-        $self->{sent_5561} = 1;
-    }
+# Some builds send the 12-byte 0x5562 frame on its own instead of wrapping it
+# in the 34-byte 0x0283 map key exchange.
+sub handle_5562 {
+    my ($self, $msg) = @_;
+    return unless length($msg) >= 12;
+    my ($op, $len, $a2, $b2) = unpack('v v V V', substr($msg, 0, 12));
+    return unless $len == 12;
+    $self->_map_key($a2, $b2);
 }
 
 sub _cpu_token {
