@@ -282,6 +282,10 @@ sub serverDisconnect {
 						warning TF("Only %d bytes in the buffer, when %s's packet length is supposed to be %d (wrong recvpackets?)\n", $inlen, $switch, $rplen);
 					}
 				}
+				# Do not process another server's leftovers after this socket
+				# closes. EO repeats the char-list packet; without this the
+				# stale copies re-enter the char-select branch.
+				$incomingMessages->clear();
 		}
 
 		$messageSender->sendQuit() if ($self->getState() == Network::IN_GAME);
