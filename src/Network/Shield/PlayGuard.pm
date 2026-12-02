@@ -77,11 +77,12 @@ sub connect {
     $main::rpackets{'5395'} = { length => 12 };
     $main::rpackets{'0BF6'} ||= { length => -1 };
 
-    # Live EO map servers send 0x0283 as 6 B (account id) and the map key as
-    # a standalone 0x5562. A few builds wrap the key in a 34 B 0x0283; allow
-    # that with shield_0283_len 34 without changing the default.
+    # The map phase sends a 34 B 0x0283 wrapper: account id, a 12 B 0x5395
+    # ack and the 12 B 0x5562 key at +0x12. Forcing 6 B splits the wrapper
+    # into fake standalone packets and leaves 4 bytes of padding in the
+    # stream. Keep 6 B only on login/char.
     my $len0283 = ($role eq 'map')
-        ? $self->config('shield_0283_len', 6) : 6;
+        ? $self->config('shield_0283_len', 34) : 6;
     $main::rpackets{'0283'} = { length => $len0283 };
 
     $self->{map_login_sent} = 0;
