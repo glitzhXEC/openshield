@@ -1,0 +1,10 @@
+# RoRe : Rewrite The Story default profile.
+#
+# Username/password are prompted at startup. The generated config.txt is
+# local-only and ignored by git.
+master RoRe : Rewrite The Story
+server 0
+char 0
+XKore 0
+# Avoid the stock "Compile portals?" console prompt on first run.
+portalCompile 1

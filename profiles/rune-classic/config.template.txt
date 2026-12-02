@@ -1,0 +1,14 @@
+# Rune Classic - Rune RO (Thailand) default profile.
+#
+# Username/password are prompted at startup. The generated config.txt is
+# local-only and ignored by git.
+master Rune Classic - Rune RO (Thailand)
+server 0
+char 0
+XKore 0
+# Avoid the stock "Compile portals?" console prompt on first run.
+portalCompile 1
+pauseCharLogin 0
+debugPacket_received 0
+debugPacket_sent 0
+# loginPinCode <real-pin>   # Required only if the server requests a PIN; never use 0000.
