@@ -319,7 +319,10 @@ sub _aead_mac_data {
     $out .= "\0" x ((16 - length($out) % 16) % 16);
     $out .= $ct;
     $out .= "\0" x ((16 - length($out) % 16) % 16);
-    $out .= pack('Q<', length($aad)) . pack('Q<', length($ct));
+    # 64-bit little-endian length via two 32-bit words: the bundled 32-bit
+    # Perl does not implement pack/unpack 'Q'.
+    $out .= pack('V2', length($aad) & 0xFFFFFFFF, 0)
+        . pack('V2', length($ct) & 0xFFFFFFFF, 0);
     return $out;
 }
 

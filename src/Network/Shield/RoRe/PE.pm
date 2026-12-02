@@ -31,7 +31,10 @@ sub new {
         $size_headers = unpack('V', substr($data, $opt + 60, 4));
         $dir_off = $opt + 96;
     } elsif ($magic == 0x20B) {
-        $preferred = unpack('Q<', substr($data, $opt + 24, 8));
+        # PE32+ ImageBase is 64-bit, but a 32-bit process only needs the low
+        # 32 bits for the rebase delta. Avoid unpack 'Q' on the bundled Perl.
+        my ($pref_lo, $pref_hi) = unpack('V2', substr($data, $opt + 24, 8));
+        $preferred = $pref_lo;
         $size_image = unpack('V', substr($data, $opt + 56, 4));
         $size_headers = unpack('V', substr($data, $opt + 60, 4));
         $dir_off = $opt + 112;
